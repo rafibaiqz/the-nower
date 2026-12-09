@@ -21,9 +21,9 @@
     "photos": "node scripts/photos.mjs",
     "test:all": "npm run typecheck && npm test && npm run build && npm run e2e",
     "build:cloudflare": "npm run build -w client -- --mode cloudflare",
-    "dev:cloudflare": "wrangler dev",
-    "check:cloudflare": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
-    "deploy:cloudflare": "wrangler deploy"
+    "dev:cloudflare": "npm run dev:cloudflare -w server",
+    "check:cloudflare": "npm run check:cloudflare -w server",
+    "deploy:cloudflare": "npm run deploy:cloudflare -w server"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -65,7 +65,7 @@ See [`.env.example`](.env.example).
 | `VITE_SERVER_URL` | client (build time) | same origin; `http://<host>:3001` in dev | Public URL of the game server. Must be `https://` in production so the socket uses `wss://`. |
 | `VITE_TRANSPORT` | client (build time) | *(empty: Socket.IO)* | `ws` for the Cloudflare Worker. Set automatically by `--mode cloudflare` (`client/.env.cloudflare`). |
 
-On Cloudflare, the server variables except `PORT`, `HOST` and `STATIC_DIR` are set under `vars` in [`wrangler.jsonc`](wrangler.jsonc) (or in the dashboard).
+On Cloudflare, the server variables except `PORT`, `HOST` and `STATIC_DIR` are set under `vars` in [`server/wrangler.jsonc`](server/wrangler.jsonc) (or in the dashboard).
 
 No secrets are needed. The client never embeds anything beyond the public server URL.
 
@@ -99,18 +99,18 @@ A plain Worker is stateless and has no Node `http` server, so Socket.IO can't ru
 
 - [`server/src/worker.ts`](server/src/worker.ts): the Worker serves the built client from static assets and routes `/ws` and `/health` to one `GameServer` **Durable Object**. That object runs the same `LobbyManager` / `Match` / AI code as the Node server.
 - A small JSON-over-WebSocket protocol ([`server/src/net/wsHub.ts`](server/src/net/wsHub.ts), [`client/src/net/wsTransport.ts`](client/src/net/wsTransport.ts)) with acks, room broadcasts, ping and auto-reconnect. The lobby and game handlers are shared with the Socket.IO server ([`server/src/net/handlers.ts`](server/src/net/handlers.ts)).
-- [`wrangler.jsonc`](wrangler.jsonc) **at the repository root**. Wrangler must run from the root because the Worker needs `server/`, `shared/` and `client/dist`, and the npm workspace lockfile lives there. The config's `build.command` runs `npm run build:cloudflare` (the client in WebSocket mode) before every `wrangler deploy` and `wrangler dev`.
+- [`server/wrangler.jsonc`](server/wrangler.jsonc) **in the Worker application directory**. Wrangler runs from `server`, which lets Cloudflare Workers Builds target this application rather than trying to auto-detect the repository workspace. Its `build.command` invokes the repository-root workspace script, so the client build, shared package and root lockfile remain part of the deployment.
 
 Cloudflare dashboard (Workers & Pages → the Worker → Settings → Build):
 
 | Setting | Value |
 | --- | --- |
-| Root directory | *(empty, the repository root)* |
-| Build command | `npm run build:cloudflare` (optional; the deploy step builds the client too) |
-| Deploy command | `npx wrangler deploy` |
-| Non-production branch deploy command | `npx wrangler versions upload` |
+| Root directory | `server` |
+| Build command | `npm --prefix .. ci` |
+| Deploy command | `npm run deploy:cloudflare` |
+| Non-production branch deploy command | `npm run upload:cloudflare` |
 
-The Worker's name in the dashboard must match `"name"` in `wrangler.jsonc` (`the-nower`). Node 22 is required by Wrangler (`.node-version`). The Durable Object uses SQLite storage (`new_sqlite_classes`), which the Workers Free plan supports. Its first deployment, which applies migration `v1`, must be a production `wrangler deploy`.
+The Worker's name in the dashboard must match `"name"` in `server/wrangler.jsonc` (`the-nower`). Node 22 is required by Wrangler (`.node-version`). The Durable Object uses SQLite storage (`new_sqlite_classes`), which the Workers Free plan supports. Its first deployment, which applies migration `v1`, must be a production `wrangler deploy`.
 
 From a terminal: `npx wrangler login`, then `npm run deploy:cloudflare`.
 
