@@ -44,6 +44,44 @@ function skinTexture(): THREE.CanvasTexture {
     }
     ctx.stroke();
   }
+  // bruised, corpse-pale blotches
+  for (let i = 0; i < 46; i++) {
+    const dark = Math.random() < 0.6;
+    ctx.fillStyle = dark
+      ? `rgba(${40 + Math.random() * 30},${28 + Math.random() * 20},${48 + Math.random() * 30},${0.08 + Math.random() * 0.16})`
+      : `rgba(215,205,185,${0.05 + Math.random() * 0.1})`;
+    ctx.beginPath();
+    ctx.ellipse(Math.random() * 256, Math.random() * 256, 6 + Math.random() * 26, 4 + Math.random() * 16, Math.random() * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // cracked skin: jagged dark polylines wandering down the face
+  ctx.strokeStyle = 'rgba(45,32,28,0.55)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 30; i++) {
+    ctx.beginPath();
+    let x = Math.random() * 256;
+    let y = Math.random() * 256;
+    ctx.moveTo(x, y);
+    const steps = 4 + Math.floor(Math.random() * 6);
+    for (let k = 0; k < steps; k++) {
+      x += (Math.random() - 0.5) * 22;
+      y += 8 + Math.random() * 16;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  // dried blood streaks running down
+  for (let i = 0; i < 12; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 180;
+    const len = 24 + Math.random() * 70;
+    ctx.strokeStyle = `rgba(85,10,10,${0.25 + Math.random() * 0.3})`;
+    ctx.lineWidth = 1.5 + Math.random() * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (Math.random() - 0.5) * 10, y + len);
+    ctx.stroke();
+  }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -72,27 +110,36 @@ function clothTexture(base: string): THREE.CanvasTexture {
   return t;
 }
 
-/** Sculpted head: displaced sphere with sunken eyes, gaunt cheeks, heavy brow and long jaw. */
+/** Sculpted head: displaced sphere with deep eye sockets, protruding cheekbones, temple dents,
+ * a carved screaming mouth, heavy brow and long jaw. */
 function headGeometry(): THREE.BufferGeometry {
-  const g = new THREE.SphereGeometry(0.115, 32, 24);
+  const g = new THREE.SphereGeometry(0.115, 40, 30);
   const p = g.attributes.position as THREE.BufferAttribute;
   const v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const front = Math.max(0, v.z / 0.115);
     // elongate downward (long face) and narrow
-    if (v.y < 0) v.y *= 1.35;
+    if (v.y < 0) v.y *= 1.38;
     v.x *= 0.86;
-    // eye sockets
+    // deep, wide eye sockets
     for (const ex of [-0.038, 0.038]) {
       const d = Math.hypot(v.x - ex, v.y - 0.015, (v.z - 0.1) * 0.7);
-      if (d < 0.04) v.z -= (0.04 - d) * 0.9 * front;
+      if (d < 0.052) v.z -= (0.052 - d) * 1.15 * front;
     }
-    // brow ridge
-    if (v.y > 0.03 && v.y < 0.055 && front > 0.6) v.z += 0.008;
-    // sunken cheeks
-    const cheek = Math.hypot(Math.abs(v.x) - 0.055, v.y + 0.04);
+    // heavy overhanging brow ridge
+    if (v.y > 0.018 && v.y < 0.062 && front > 0.55) v.z += 0.014 * front;
+    // temple dents above the cheekbones
+    const temple = Math.hypot(Math.abs(v.x) - 0.078, v.y - 0.045);
+    if (temple < 0.04 && front > 0.25) v.z -= (0.04 - temple) * 0.85;
+    // protruding cheekbones over sunken cheeks
+    const bone = Math.hypot(Math.abs(v.x) - 0.062, (v.y + 0.012) * 1.4);
+    if (bone < 0.045 && front > 0.35) v.z += (0.045 - bone) * 0.6;
+    const cheek = Math.hypot(Math.abs(v.x) - 0.055, v.y + 0.045);
     if (cheek < 0.035 && front > 0.3) v.z -= (0.035 - cheek) * 0.7;
+    // carved mouth: a wide dark pit where the screaming maw sits
+    const mouth = Math.hypot(v.x * 1.35, v.y + 0.082, (v.z - 0.1) * 0.65);
+    if (mouth < 0.046 && front > 0.45) v.z -= (0.046 - mouth) * 0.9;
     // pointed chin
     if (v.y < -0.12) v.z += (-0.12 - v.y) * 0.4 * front;
     p.setXYZ(i, v.x, v.y, v.z);
@@ -126,18 +173,24 @@ export class EnemyModel {
   private phase = 0;
   private t = 0;
   private twitch = 0;
+  private scare = false;
   private lookTarget = 0;
   private look = 0;
   private cur = new Map<THREE.Object3D, THREE.Euler>();
 
   constructor() {
-    const skin = new THREE.MeshStandardMaterial({ map: skinTexture(), roughness: 0.82, color: 0x948a7c });
+    const skin = new THREE.MeshStandardMaterial({ map: skinTexture(), roughness: 0.88, color: 0x998b76 });
+    const skinDark = plain(0x6a5548, 0.9);
+    const mouthDark = plain(0x140303, 1);
+    const teethMat = plain(0xa89468, 0.5);
+    const teethDark = plain(0x77603f, 0.65);
+    const tongueMat = new THREE.MeshStandardMaterial({ color: 0x471412, roughness: 0.65 });
     const coat = new THREE.MeshStandardMaterial({ map: clothTexture('#2a2118'), roughness: 0.95 });
     const shirt = new THREE.MeshStandardMaterial({ map: clothTexture('#8a7f62'), roughness: 0.95 });
     const trousers = new THREE.MeshStandardMaterial({ map: clothTexture('#1c1a18'), roughness: 0.95 });
     const shoe = plain(0x0c0a08, 0.5, 0.1);
     const dark = plain(0x020101, 1);
-    const hair = new THREE.MeshStandardMaterial({ color: 0xbab4a8, roughness: 1, side: THREE.DoubleSide });
+    const hair = new THREE.MeshStandardMaterial({ color: 0x241f18, roughness: 1 });
     const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
       const mm = new THREE.Mesh(geo, mat);
       mm.position.set(x, y, z);
@@ -167,28 +220,57 @@ export class EnemyModel {
     this.neck.add(this.head);
     this.head.position.set(0, 0.17, 0.02);
     add(this.head, headGeometry(), skin);
-    // nose
-    add(this.head, new THREE.ConeGeometry(0.018, 0.06, 6), skin, 0, -0.012, 0.115, Math.PI / 2 + 0.25);
-    // ears
-    add(this.head, new THREE.SphereGeometry(0.03, 8, 6), skin, -0.1, 0.0, 0.0).scale.set(0.35, 1.3, 0.8);
-    add(this.head, new THREE.SphereGeometry(0.03, 8, 6), skin, 0.1, 0.0, 0.0).scale.set(0.35, 1.3, 0.8);
-    // sunken eyes: dark sockets with tiny wet glints
-    for (const ex of [-0.036, 0.036]) {
-      add(this.head, new THREE.SphereGeometry(0.022, 10, 8), dark, ex, 0.014, 0.078);
-      const eye = add(this.head, new THREE.SphereGeometry(0.0065, 8, 6), new THREE.MeshStandardMaterial({ color: 0x9a8a60, emissive: 0x5a3a10, emissiveIntensity: 0.9, roughness: 0.1 }), ex * 0.95, 0.012, 0.094);
-      this.eyes.push(eye);
+    // hooked nose with flared, darkened nostrils
+    add(this.head, new THREE.ConeGeometry(0.018, 0.055, 7), skin, 0, -0.008, 0.114, Math.PI / 2 + 0.18);
+    for (const sx of [-1, 1]) {
+      const nostril = add(this.head, new THREE.SphereGeometry(0.011, 8, 6), skinDark, sx * 0.016, -0.038, 0.104);
+      nostril.scale.set(1, 0.7, 0.8);
     }
-    // mouth / jaw: slack, slightly open, with a few teeth
+    // long ears with pointed tips
+    for (const sx of [-1, 1]) {
+      add(this.head, new THREE.SphereGeometry(0.03, 8, 6), skin, sx * 0.1, 0.0, 0.0).scale.set(0.32, 1.5, 0.75);
+      add(this.head, new THREE.ConeGeometry(0.011, 0.04, 6), skin, sx * 0.105, 0.052, 0, 0, 0, -sx * 0.45);
+    }
+    // eyes: black sockets, small recessed pale eyeballs with hard staring pupils
+    for (const ex of [-0.037, 0.037]) {
+      add(this.head, new THREE.SphereGeometry(0.027, 12, 10), dark, ex, 0.015, 0.07).scale.set(1.3, 0.95, 0.55);
+      const eye = add(
+        this.head,
+        new THREE.SphereGeometry(0.0125, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0x8f8065, emissive: 0x4a340d, emissiveIntensity: 0.9, roughness: 0.25 }),
+        ex,
+        0.015,
+        0.075,
+      );
+      this.eyes.push(eye);
+      add(this.head, new THREE.SphereGeometry(0.0068, 8, 6), dark, ex, 0.015, 0.085);
+    }
+    // mouth: dark maw cavity, jagged stained teeth (upper row on the skull, lower on the jaw)
+    add(this.head, new THREE.SphereGeometry(0.04, 12, 10), mouthDark, 0, -0.062, 0.08).scale.set(0.95, 0.62, 0.55);
+    const upperTeeth = [0.019, 0.027, 0.021, 0.031, 0.02, 0.026, 0.018];
+    upperTeeth.forEach((th, i) => {
+      const tx = -0.03 + i * 0.01;
+      add(this.head, new THREE.ConeGeometry(0.0048, th, 5), i % 2 ? teethDark : teethMat, tx, -0.052 - th / 2 + 0.006, 0.098 - Math.abs(tx) * 0.4, Math.PI);
+    });
     this.head.add(this.jaw);
     this.jaw.position.set(0, -0.085, 0.06);
-    add(this.jaw, new THREE.BoxGeometry(0.06, 0.012, 0.03), dark, 0, 0, 0.035);
-    for (let i = 0; i < 4; i++) add(this.jaw, new THREE.BoxGeometry(0.007, 0.012, 0.006), plain(0x8a7a50, 0.5), -0.018 + i * 0.012 + (i === 2 ? 0.003 : 0), 0.009, 0.045);
+    add(this.jaw, new THREE.BoxGeometry(0.06, 0.012, 0.03), mouthDark, 0, 0, 0.035);
+    add(this.jaw, new THREE.SphereGeometry(0.02, 10, 8), tongueMat, 0, 0.002, 0.04).scale.set(1, 0.3, 1.15);
+    [0.015, 0.021, 0.016, 0.02, 0.014].forEach((th, i) => {
+      add(this.jaw, new THREE.ConeGeometry(0.0042, th, 5), i % 2 ? teethMat : teethDark, -0.02 + i * 0.01, 0.01 + th / 2, 0.064);
+    });
     add(this.jaw, headGeometry().scale(0.6, 0.35, 0.6), skin, 0, -0.03, -0.01);
-    // thin wispy hair
-    for (let i = 0; i < 26; i++) {
-      const a = (i / 26) * Math.PI * 1.6 - Math.PI * 0.8;
-      const len = 0.1 + Math.random() * 0.14;
-      const strand = add(this.head, new THREE.PlaneGeometry(0.012, len), hair, Math.sin(a) * 0.1, 0.05 - len * 0.3, -Math.cos(a) * 0.09 - 0.01, 0.4 + Math.random() * 0.3, a, 0);
+    // hair: a partial cap sphere (top + back only), tilted back so the hairline sits high
+    // on the forehead. (Individual strands read as sticks at jumpscare range; a full cap
+    // reads as a bald dome. A tilted partial cap shades like matted hair and survives both.)
+    const hairCap = add(this.head, new THREE.SphereGeometry(0.118, 20, 12, 0, Math.PI * 2, 0, 1.3), hair, 0, -0.01, -0.015, -0.55);
+    hairCap.scale.set(0.88, 1.18, 0.98);
+    hairCap.castShadow = false;
+    // a few longer wisps down the back of the neck
+    for (let i = 0; i < 5; i++) {
+      const a = Math.PI * (0.85 + i * 0.18);
+      const len = 0.12 + (i % 3) * 0.03;
+      const strand = add(this.head, new THREE.BoxGeometry(0.009, len, 0.004), hair, Math.sin(a) * 0.1, 0.02 - len * 0.3, -Math.cos(a) * 0.105, 0.3, a, 0);
       strand.castShadow = false;
     }
     // arms (uneven shoulders: right lower)
@@ -274,6 +356,17 @@ export class EnemyModel {
     return fingers;
   }
 
+  /** Jumpscare mode: jaw unhinges, both arms reach out, eyes flare. (No head scaling:
+   * the camera distance does the framing, so the face grows organically as he lunges.) */
+  setScare(on: boolean) {
+    this.scare = on;
+  }
+
+  headWorldPos(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.head.getWorldPosition(out);
+  }
+
   /** Smoothly drive a joint towards a target rotation. */
   private pose(o: THREE.Object3D, x: number, y: number, z: number, k: number) {
     o.rotation.x += (x - o.rotation.x) * k;
@@ -316,9 +409,16 @@ export class EnemyModel {
       hz = 0.3 * Math.sin(this.t * 30);
     }
     if (chase) hy = Math.sin(this.t * 7) * 0.08;
+    if (this.scare) {
+      // head thrust at the camera, snapping and shuddering — pitched just down enough
+      // to loom, not so far that only the crown shows
+      hx = -0.32;
+      hy = Math.sin(this.t * 21) * 0.07;
+      hz = Math.sin(this.t * 34) * 0.055;
+    }
     this.pose(this.neck, hx * 0.5, hy * 0.4, hz * 0.5, k);
     this.pose(this.head, hx * 0.5, hy * 0.6, hz * 0.5, k);
-    const jawOpen = anim === 'attack' ? 0.5 : chase ? 0.25 + Math.abs(s) * 0.15 : 0.08 + Math.sin(this.t * 0.7) * 0.04;
+    const jawOpen = this.scare ? 1.0 : anim === 'attack' ? 0.62 : chase ? 0.25 + Math.abs(s) * 0.15 : 0.08 + Math.sin(this.t * 0.7) * 0.04;
     this.pose(this.jaw, jawOpen, 0, 0, k);
     // legs: the right foot drags (shorter, lagging swing)
     if (moving) {
@@ -339,6 +439,7 @@ export class EnemyModel {
     }
     // arms
     const armTarget = (side: number): [number, number, number, number] => {
+      if (this.scare) return [-1.75 + Math.sin(this.t * 17 + side) * 0.07, 0, side * 0.3, -0.3];
       switch (anim) {
         case 'chase':
           return [-1.3 + s * side * 0.3, 0, side * 0.15, -0.5];
@@ -367,7 +468,7 @@ export class EnemyModel {
     this.pose(this.armR.upper, rx, ry, rz, k);
     this.pose(this.armR.lower, re, 0, 0, k);
     // fingers curl and twitch independently
-    const curl = anim === 'attack' || chase ? 0.5 : 0.25;
+    const curl = this.scare ? 0.95 : anim === 'attack' || chase ? 0.5 : 0.25;
     [...this.fingersL, ...this.fingersR].forEach((f, i) => {
       const tw = Math.sin(this.t * (3 + i * 0.7) + i) * 0.12;
       f.rotation.x = curl + tw;
@@ -375,8 +476,9 @@ export class EnemyModel {
     });
     // coat sways
     this.coatTail.rotation.x = (moving ? -0.12 * Math.min(1, speed / 2) : 0) + Math.sin(this.t * 1.3) * 0.03;
-    // eyes catch light
-    for (const e of this.eyes) ((e.material as THREE.MeshStandardMaterial).emissiveIntensity = chase || anim === 'attack' ? 2.4 : 0.9);
+    // eyes catch light (and flare mercilessly during the jumpscare)
+    const eyeGlow = this.scare ? 1.8 + Math.sin(this.t * 41) * 0.5 : chase || anim === 'attack' ? 2.2 : 0.9;
+    for (const e of this.eyes) ((e.material as THREE.MeshStandardMaterial).emissiveIntensity = eyeGlow);
     if (anim === 'stunned') this.root.rotation.z = Math.sin(this.t * 6) * 0.05;
     else this.root.rotation.z = 0;
     void this.cur;

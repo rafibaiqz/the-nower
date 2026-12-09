@@ -80,29 +80,91 @@ export function enemyGrowl(o: Out) {
   trem.stop(o.t + 1.4);
 }
 
-export function enemyScream(o: Out) {
+/**
+ * A scream built like a voice rather than a buzzer: a glottal-pulse sawtooth source with a
+ * falling pitch contour, jitter and vibrato, run through sweeping formant filters
+ * (F1/F2/F3 of an open throat), breath noise tracking the formants, amplitude tremor and a
+ * low chest resonance. Reads as a strained human throat, not a synth stab.
+ */
+export function vocalScream(o: Out, opts: { f0: number; f1: number; dur: number; gain?: number; dist?: number }) {
   const { ctx } = o;
-  const ws = distortion(ctx, 40);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, o.t);
-  g.gain.exponentialRampToValueAtTime(0.45 * o.gain, o.t + 0.08);
-  g.gain.exponentialRampToValueAtTime(0.0001, o.t + 1.3);
-  ws.connect(g).connect(o.dest);
-  for (const det of [0, 7, -11, 15]) {
+  const t = o.t;
+  const dur = opts.dur;
+  const peak = (opts.gain ?? 0.6) * o.gain;
+  const n = 72;
+  const freqCurve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = i / (n - 1);
+    const base = Math.exp(Math.log(opts.f0) * (1 - Math.pow(k, 0.75)) + Math.log(opts.f1) * Math.pow(k, 0.75));
+    const vib = 1 + 0.032 * Math.sin(k * dur * Math.PI * 2 * 5.4) + 0.018 * Math.sin(k * dur * Math.PI * 2 * 11.3 + 1.2);
+    const jitter = 1 + (Math.sin(i * 12.9898) * 43758.5453 % 1) * 0.012;
+    const attack = k < 0.04 ? 0.72 + (k / 0.04) * 0.28 : 1;
+    freqCurve[i] = base * vib * jitter * attack;
+  }
+  const envCurve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = i / (n - 1);
+    envCurve[i] = k < 0.05 ? k / 0.05 : Math.pow(1 - k, 1.6) * (1 - 0.12 * Math.sin(k * 21));
+  }
+  const ws = distortion(ctx, opts.dist ?? 26);
+  const vca = ctx.createGain();
+  vca.gain.setValueCurveAtTime(envCurve, t, dur);
+  vca.gain.value = peak;
+  ws.connect(vca).connect(o.dest);
+  // amplitude tremor (the voice breaking under strain)
+  const trem = ctx.createOscillator();
+  trem.frequency.value = 10.6;
+  const tremG = ctx.createGain();
+  tremG.gain.value = peak * 0.14;
+  trem.connect(tremG).connect(vca.gain);
+  trem.start(t);
+  trem.stop(t + dur + 0.05);
+  // two detuned glottal sources for thickness (a chorus of one damaged throat, not a stack)
+  for (const det of [0, 9]) {
     const osc = ctx.createOscillator();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(190 + det, o.t);
-    osc.frequency.exponentialRampToValueAtTime(520 + det * 3, o.t + 0.4);
-    osc.frequency.exponentialRampToValueAtTime(300 + det, o.t + 1.2);
+    osc.detune.value = det;
+    osc.frequency.setValueCurveAtTime(freqCurve, t, dur);
+    osc.connect(ws);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  }
+  // formant filters sweeping down as the scream tears out (taps off the shaped source,
+  // summed into the same envelope-controlled output)
+  for (const [fa, fb, q, g] of [
+    [760, 360, 7, 1],
+    [1180, 800, 9, 0.65],
+    [2750, 2150, 11, 0.3],
+  ] as const) {
     const f = ctx.createBiquadFilter();
     f.type = 'bandpass';
-    f.frequency.value = 1200;
-    f.Q.value = 1.5;
-    osc.connect(f).connect(ws);
-    osc.start(o.t);
-    osc.stop(o.t + 1.3);
+    f.Q.value = q;
+    f.frequency.setValueAtTime(fa, t);
+    f.frequency.exponentialRampToValueAtTime(fb, t + dur);
+    const fg = ctx.createGain();
+    fg.gain.value = g;
+    ws.connect(f);
+    f.connect(fg).connect(vca);
   }
-  noise(o, { dur: 1.0, type: 'bandpass', freq: 2500, q: 1, gain: 0.15, attack: 0.05 });
+  // breath noise riding the first formant
+  noise(o, { dur: dur * 0.9, type: 'bandpass', freq: 820, freqEnd: 420, q: 1.1, gain: (opts.gain ?? 0.6) * 0.16, attack: 0.02 });
+  // chest resonance at half the fundamental
+  const sub = ctx.createOscillator();
+  sub.type = 'sine';
+  const subCurve = new Float32Array(n);
+  for (let i = 0; i < n; i++) subCurve[i] = freqCurve[i] / 2;
+  sub.frequency.setValueCurveAtTime(subCurve, t, dur);
+  const subG = ctx.createGain();
+  subG.gain.setValueCurveAtTime(envCurve, t, dur);
+  subG.gain.value = peak * 0.22;
+  sub.connect(subG).connect(o.dest);
+  sub.start(t);
+  sub.stop(t + dur + 0.05);
+}
+
+export function enemyScream(o: Out) {
+  vocalScream(o, { f0: 860, f1: 330, dur: 1.25, gain: 0.55, dist: 24 });
+  thump(o, 47, 0.9, 0.45 * o.gain);
 }
 
 export function enemyHmm(o: Out) {

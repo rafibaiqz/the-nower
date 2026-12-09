@@ -122,18 +122,34 @@ export class LadderViews {
     for (const l of level.ladders) {
       const top = l.pa[1] > l.pb[1] ? l.pa : l.pb;
       const bot = l.pa[1] > l.pb[1] ? l.pb : l.pa;
-      const h = top[1] - bot[1];
+      const botV = new THREE.Vector3(bot[0], bot[1], bot[2]);
+      const topV = new THREE.Vector3(top[0], top[1], top[2]);
       const g = new THREE.Group();
-      g.position.set(bot[0], bot[1], bot[2]);
-      for (const x of [-0.22, 0.22]) {
-        const r = new THREE.Mesh(new THREE.BoxGeometry(0.05, h, 0.05), rail);
-        r.position.set(x, h / 2, -0.4);
+      g.position.copy(botV);
+      // Build the ladder along the actual bot->top axis: the attic hatch is a slanted
+      // ship's ladder (its ends are three cells apart), the garden grate is vertical.
+      const axis = topV.clone().sub(botV);
+      const axisLen = axis.length();
+      const axisDir = axis.clone().normalize();
+      const horiz = new THREE.Vector3(axis.x, 0, axis.z);
+      const slanted = horiz.length() > 0.05;
+      const dirH = slanted ? horiz.normalize() : new THREE.Vector3(0, 0, -1);
+      const side = new THREE.Vector3(-dirH.z, 0, dirH.x);
+      // a vertical ladder hugs the shaft wall; a slanted one runs straight to its hatch
+      const baseOff = slanted ? new THREE.Vector3() : dirH.clone().multiplyScalar(0.4);
+      const qRail = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axisDir);
+      for (const s of [-0.22, 0.22]) {
+        const r = new THREE.Mesh(new THREE.BoxGeometry(0.05, axisLen, 0.05), rail);
+        r.quaternion.copy(qRail);
+        r.position.copy(baseOff).add(side.clone().multiplyScalar(s)).add(axis.clone().multiplyScalar(0.5));
+        r.castShadow = true;
         g.add(r);
       }
-      for (let y = 0.3; y < h; y += 0.3) {
+      const qRung = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), side);
+      for (let d = 0.3; d < axisLen - 0.05; d += 0.3) {
         const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.44, 6), rail);
-        rung.rotation.z = Math.PI / 2;
-        rung.position.set(0, y, -0.4);
+        rung.quaternion.copy(qRung);
+        rung.position.copy(baseOff).add(axis.clone().multiplyScalar(d / axisLen));
         g.add(rung);
       }
       this.obj.add(g);

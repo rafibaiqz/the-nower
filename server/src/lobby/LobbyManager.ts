@@ -121,6 +121,8 @@ export class LobbyManager {
   }
 
   broadcastLobby(lobby: Lobby) {
+    // any lobby activity keeps the room alive (ready toggles, settings, joins...)
+    lobby.lastActivity = Date.now();
     this.hub.toRoom(this.room(lobby.code), 'lobby:update', this.info(lobby));
   }
 

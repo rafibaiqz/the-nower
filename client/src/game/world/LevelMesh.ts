@@ -267,7 +267,9 @@ export function buildLevelMesh(level: Level): THREE.Group {
         const gy = stairHeight(st, Math.min(x1 + 0.99, Math.max(x0, px)), Math.min(z1 + 0.99, Math.max(z0, pz)));
         mb.box('trim', st.spec.lower, px, gy + 0.5, pz, 0.05, 1.0, 0.05);
       }
-      // hand rail as a sloped thin box
+      // hand rail as a sloped thin box. The box's long axis is +z; it must rise toward the
+      // direction of ascent (the balusters below already follow the steps via stairHeight,
+      // so the rail has to slope the same way they do — the signs here are load-bearing)
       const rail = new THREE.BoxGeometry(0.08, 0.06, Math.hypot(len, FLOOR_HEIGHT));
       const ang = Math.atan2(FLOOR_HEIGHT, len);
       const mid = new THREE.Vector3();
@@ -275,19 +277,19 @@ export function buildLevelMesh(level: Level): THREE.Group {
       switch (st.spec.dir) {
         case '-z':
           mid.set(s, lower.base + FLOOR_HEIGHT / 2 + 1.0, z1 + 1 - len / 2);
-          m.makeRotationX(-ang);
+          m.makeRotationX(ang);
           break;
         case '+z':
           mid.set(s, lower.base + FLOOR_HEIGHT / 2 + 1.0, z0 + len / 2);
-          m.makeRotationX(ang);
+          m.makeRotationX(-ang);
           break;
         case '-x':
           mid.set(x1 + 1 - len / 2, lower.base + FLOOR_HEIGHT / 2 + 1.0, s);
-          m.makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeRotationX(-ang));
+          m.makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeRotationX(ang));
           break;
         default:
           mid.set(x0 + len / 2, lower.base + FLOOR_HEIGHT / 2 + 1.0, s);
-          m.makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeRotationX(ang));
+          m.makeRotationY(Math.PI / 2).multiply(new THREE.Matrix4().makeRotationX(-ang));
       }
       m.setPosition(mid);
       mb.geom('trim', st.spec.lower, rail, m);

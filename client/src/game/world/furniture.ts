@@ -22,8 +22,35 @@ interface P {
   torus(mat: string, x: number, y: number, z: number, r: number, tube: number, rx?: number): void;
   w: number;
   d: number;
+  t: string;
   rng: Rng;
   zone: string;
+}
+
+/**
+ * Geometry of the (single) drawer of each drawer-furniture type, shared by the static carcass
+ * builders (which leave a real opening + dark cavity) and the animated drawer assembly, so the
+ * front always sits flush in its opening. `frontZ` is the local z of the carcass front face.
+ */
+export interface DrawerLayout {
+  y: number;
+  frontZ: number;
+  dw: number;
+  fh: number;
+  trayD: number;
+}
+
+export function drawerLayout(t: string): DrawerLayout {
+  switch (t) {
+    case 'nightstand':
+      return { y: 0.42, frontZ: 0.245, dw: 0.52, fh: 0.19, trayD: 0.44 };
+    case 'desk':
+      return { y: 0.62, frontZ: 0.345, dw: 0.96, fh: 0.18, trayD: 0.52 };
+    case 'toolchest':
+      return { y: 0.82, frontZ: 0.295, dw: 0.72, fh: 0.2, trayD: 0.5 };
+    default: // dresser
+      return { y: 0.7, frontZ: 0.335, dw: 1.74, fh: 0.24, trayD: 0.52 };
+  }
 }
 
 export interface ContainerView {
@@ -144,6 +171,7 @@ export function buildFurniture(level: Level, mb: MeshBuilder): { containers: Con
     const p: P = {
       w: spec.w,
       d: spec.d,
+      t: fu.t,
       rng: new Rng(fu.index * 7919 + 13),
       zone,
       box: (mat, x, y, z, sx, sy, sz, ry = 0) => {
@@ -197,17 +225,71 @@ function containerPart(c: Container, fu: Furniture, w: number, d: number, h: num
   const part = new THREE.Group();
   let update: (t: number) => void;
   if (c.kind === 'drawer') {
-    const dw = Math.min(w * 0.85, 0.9);
-    const y = fu.t === 'toolchest' ? 0.82 : fu.t === 'desk' ? 0.62 : fu.t === 'nightstand' ? 0.42 : h * 0.72;
-    const front = new THREE.Mesh(new THREE.BoxGeometry(dw, 0.2, 0.04), wood);
-    front.position.set(0, 0, 0);
-    const boxM = resolveMat('trim');
-    const tray = new THREE.Mesh(new THREE.BoxGeometry(dw * 0.95, 0.16, d * 0.7), boxM);
-    tray.position.set(0, -0.01, -d * 0.35);
-    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), resolveMat(BRASS));
-    knob.position.set(0, 0, 0.03);
-    part.add(front, tray, knob);
-    part.position.set(0, y, d / 2 - 0.03);
+    // A proper drawer assembly: framed raised-panel front with a bail/bar handle, a shadow gap
+    // behind it, and a hollow tray (bottom, sides, back, inner front, rim rails, metal slides
+    // with rollers) that slides out of the dark cavity left in the carcass.
+    const L = drawerLayout(fu.t);
+    const { dw, fh, trayD } = L;
+    const isMetal = fu.t === 'toolchest' || zone === 'basement' || zone === 'garage' || zone === 'sewer';
+    const frontMat = resolveMat(isMetal ? pk(0x6e1c11, 0.45, 0.45) : 'wood_dark');
+    const panelMat = resolveMat(isMetal ? pk(0x7d2617, 0.5, 0.4) : 'trim');
+    const frameMat = resolveMat(isMetal ? pk(0x3d0d07, 0.6, 0.3) : 'wood_rough');
+    const trayMat = resolveMat('wood_rough');
+    const trayDark = resolveMat('trim');
+    const slideMat = resolveMat(pk(0x2e3033, 0.35, 0.75));
+    const brassM = resolveMat(BRASS);
+    const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, rz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      part.add(m);
+      return m;
+    };
+    // shadow gap behind the front, then the slab and its raised panel with a bevel frame
+    add(new THREE.BoxGeometry(dw + 0.02, fh + 0.02, 0.012), resolveMat(DARK), 0, 0, -0.024);
+    add(new THREE.BoxGeometry(dw, fh, 0.036), frontMat, 0, 0, 0);
+    add(new THREE.BoxGeometry(dw - 0.17, fh - 0.09, 0.02), panelMat, 0, 0, 0.026);
+    const fy = fh / 2 - 0.055;
+    const fx2 = dw / 2 - 0.065;
+    add(new THREE.BoxGeometry(dw - 0.11, 0.022, 0.014), frameMat, 0, fy, 0.032);
+    add(new THREE.BoxGeometry(dw - 0.11, 0.022, 0.014), frameMat, 0, -fy, 0.032);
+    add(new THREE.BoxGeometry(0.022, fh - 0.11, 0.014), frameMat, -fx2, 0, 0.032);
+    add(new THREE.BoxGeometry(0.022, fh - 0.11, 0.014), frameMat, fx2, 0, 0.032);
+    // keyhole escutcheon above the handle
+    add(new THREE.CylinderGeometry(0.011, 0.011, 0.006, 10), brassM, 0, fh * 0.24, 0.039, Math.PI / 2);
+    add(new THREE.CylinderGeometry(0.005, 0.005, 0.008, 8), resolveMat(DARK), 0, fh * 0.24, 0.041, Math.PI / 2);
+    if (isMetal) {
+      // label holder + long pull bar (toolchest style)
+      add(new THREE.BoxGeometry(dw * 0.34, 0.05, 0.008), brassM, 0, 0.014, 0.04);
+      add(new THREE.BoxGeometry(dw * 0.3, 0.032, 0.01), resolveMat(DARK), 0, 0.014, 0.041);
+      for (const sx of [-1, 1]) add(new THREE.BoxGeometry(0.03, 0.045, 0.032), slideMat, sx * dw * 0.26, -0.055, 0.048);
+      add(new THREE.CylinderGeometry(0.011, 0.011, dw * 0.58, 10), brassM, 0, -0.055, 0.064, 0, 0, Math.PI / 2);
+    } else {
+      // brass bail pull: two mounts, a bar, and the hanging loop with a drop pendant
+      for (const sx of [-1, 1]) add(new THREE.CylinderGeometry(0.011, 0.013, 0.026, 8), brassM, sx * 0.11, 0.005, 0.046, Math.PI / 2);
+      add(new THREE.CylinderGeometry(0.0085, 0.0085, 0.26, 8), brassM, 0, 0.005, 0.062, 0, 0, Math.PI / 2);
+      add(new THREE.TorusGeometry(0.075, 0.0075, 6, 18, Math.PI), brassM, 0, 0.005, 0.062, 0, 0, Math.PI);
+      add(new THREE.SphereGeometry(0.011, 8, 6), brassM, 0, -0.072, 0.062);
+    }
+    // hollow tray behind the front
+    const tz = -0.03 - trayD / 2;
+    const bottomY = -fh / 2 + 0.05;
+    const sideH = fh - 0.08;
+    const sideY = bottomY + 0.01 + sideH / 2;
+    add(new THREE.BoxGeometry(dw - 0.04, 0.02, trayD), trayMat, 0, bottomY, tz);
+    for (const sx of [-1, 1]) {
+      add(new THREE.BoxGeometry(0.018, sideH, trayD), trayDark, sx * (dw / 2 - 0.045), sideY, tz);
+      add(new THREE.BoxGeometry(0.034, 0.016, trayD), frameMat, sx * (dw / 2 - 0.045), sideY + sideH / 2 + 0.004, tz);
+      // metal slide + rear roller, revealed as the drawer opens
+      add(new THREE.BoxGeometry(0.014, 0.028, trayD + 0.04), slideMat, sx * (dw / 2 - 0.018), -0.01, tz + 0.01);
+      add(new THREE.CylinderGeometry(0.016, 0.016, 0.012, 10), slideMat, sx * (dw / 2 - 0.018), -0.01, -0.03 - trayD + 0.03, 0, 0, Math.PI / 2);
+    }
+    add(new THREE.BoxGeometry(dw - 0.07, sideH, 0.018), trayDark, 0, sideY, -0.03 - trayD + 0.009);
+    add(new THREE.BoxGeometry(dw - 0.07, sideH, 0.016), trayDark, 0, sideY, -0.042);
+    if (dw > 1.1) add(new THREE.BoxGeometry(0.014, sideH - 0.02, trayD - 0.05), trayDark, 0, sideY, tz);
+    part.position.set(0, L.y, L.frontZ);
     const z0 = part.position.z;
     update = (t) => (part.position.z = z0 + t * 0.42);
   } else if (c.kind === 'chest') {
@@ -293,21 +375,54 @@ const BUILDERS: Record<string, (p: P) => void> = {
     p.box(m, 0, 0.04, -0.04, 0.86, 0.08, 0.8);
   },
   dresser: (p) => {
-    p.box('trim', 0, 0.47, -0.05, 1.9, 0.94, 0.7);
-    p.box('wood_dark', 0, 0.96, -0.05, 1.96, 0.04, 0.76);
-    for (let i = 0; i < 2; i++) p.box('wood_dark', 0, 0.2 + i * 0.25, 0.31, 1.7, 0.2, 0.03);
-    p.box(DARK, 0, 1.45, -0.32, 1.2, 0.9, 0.04);
-    p.box('trim', 0, 1.45, -0.34, 1.3, 1.0, 0.03);
+    // hollow carcass: the real drawer (see drawerLayout) slides out of the upper opening;
+    // below it are two static framed cupboard fronts
+    const L = drawerLayout('dresser');
+    p.box('trim', 0, 0.05, -0.03, 1.9, 0.1, 0.72); // plinth
+    for (const sx of [-1, 1]) p.box('trim', sx * 0.925, 0.52, -0.03, 0.05, 0.84, 0.72);
+    p.box('trim', 0, 0.52, -0.37, 1.8, 0.84, 0.04); // back
+    p.box('wood_dark', 0, 0.13, -0.03, 1.8, 0.04, 0.68); // bottom shelf
+    p.box('wood_dark', 0, 0.96, -0.03, 1.96, 0.05, 0.78); // top slab
+    p.box('wood_dark', 0, 0.885, 0.315, 1.8, 0.11, 0.03); // rail above the drawer
+    p.box('wood_dark', 0, L.y - L.fh / 2 - 0.025, 0.315, 1.8, 0.05, 0.03); // rail below it
+    p.box(DARK, 0, L.y, L.frontZ - 0.28, L.dw + 0.1, L.fh + 0.06, 0.52); // dark cavity
+    for (const sx of [-1, 1]) {
+      p.box('trim', sx * 0.44, 0.32, 0.325, 0.82, 0.38, 0.02);
+      p.box('wood_dark', sx * 0.44, 0.32, 0.337, 0.62, 0.24, 0.012);
+      p.sphere(BRASS, -sx * 0.08, 0.32, 0.35, 0.018);
+    }
+    p.box('trim', 0, 0.32, 0.322, 0.07, 0.42, 0.025); // center stile between the cupboard fronts
+    // dressing mirror on a backing board rising from the back of the carcass
+    p.box('trim', 0, 1.45, -0.375, 1.3, 1.02, 0.03);
+    p.box(pk(0x141a20, 0.55, 0.15), 0, 1.45, -0.345, 1.16, 0.88, 0.02);
   },
   nightstand: (p) => {
-    p.box('trim', 0, 0.3, -0.05, 0.6, 0.6, 0.55);
+    const L = drawerLayout('nightstand');
+    p.box('trim', 0, 0.04, -0.04, 0.62, 0.08, 0.56); // plinth
+    for (const sx of [-1, 1]) p.box('trim', sx * 0.285, 0.33, -0.04, 0.05, 0.5, 0.56);
+    p.box('trim', 0, 0.33, -0.3, 0.52, 0.5, 0.04); // back
+    p.box('wood_dark', 0, 0.6, -0.04, 0.66, 0.045, 0.62); // top
+    p.box('wood_dark', 0, 0.548, 0.225, 0.52, 0.07, 0.03); // rail above the drawer
+    p.box('wood_dark', 0, L.y - L.fh / 2 - 0.02, 0.225, 0.52, 0.04, 0.03); // rail below it
+    p.box(DARK, 0, L.y, L.frontZ - 0.25, L.dw + 0.08, L.fh + 0.05, 0.46); // dark cavity
+    p.box('trim', 0, 0.17, 0.225, 0.48, 0.22, 0.025); // static lower front
+    p.box('wood_dark', 0, 0.17, 0.24, 0.34, 0.12, 0.012);
     p.cyl(BRASS, -0.15, 0.68, -0.1, 0.05, 0.07, 0.12);
     p.cyl(CREAM, -0.15, 0.82, -0.1, 0.08, 0.13, 0.16);
   },
   desk: (p) => {
+    // top, panel legs and a drawer housing under the top (the drawer front sits in it);
+    // the pedestal on the right keeps its own static front
+    const L = drawerLayout('desk');
     p.box('wood_dark', 0, 0.76, -0.05, 1.9, 0.05, 0.8);
-    for (const x of [-0.9, 0.9]) p.box('trim', x, 0.38, -0.05, 0.08, 0.76, 0.75);
-    p.box('trim', 0.55, 0.45, -0.1, 0.65, 0.5, 0.6);
+    for (const x of [-0.9, 0.9]) p.box('trim', x, 0.38, -0.04, 0.08, 0.76, 0.78);
+    p.box('trim', 0, 0.45, -0.39, 1.72, 0.55, 0.04); // back modesty panel
+    for (const sx of [-1, 1]) p.box('trim', sx * 0.52, 0.62, -0.05, 0.04, 0.24, 0.62); // drawer hangers
+    p.box('wood_dark', 0, L.y - L.fh / 2 - 0.02, 0.325, 1.0, 0.05, 0.03); // rail below the drawer
+    p.box(DARK, 0, L.y, L.frontZ - 0.28, L.dw + 0.08, L.fh + 0.05, 0.52); // dark cavity
+    p.box('trim', 0.55, 0.45, -0.1, 0.65, 0.5, 0.6); // pedestal
+    p.box('wood_dark', 0.55, 0.45, 0.205, 0.55, 0.42, 0.02);
+    p.box('trim', 0.55, 0.45, 0.217, 0.4, 0.28, 0.012);
     p.box('paper', -0.3, 0.79, 0.05, 0.4, 0.01, 0.3, 0.2);
     p.box('paper', -0.5, 0.795, -0.1, 0.3, 0.01, 0.4, -0.3);
     p.cyl(IRON, 0.7, 0.85, -0.25, 0.06, 0.08, 0.16);
@@ -495,8 +610,24 @@ const BUILDERS: Record<string, (p: P) => void> = {
     for (let i = 0; i < 5; i++) p.box(IRON, -0.7 + i * 0.32, 1.55, -0.33, 0.04, 0.3, 0.02, p.rng.next() * 0.4);
   },
   toolchest: (p) => {
-    p.box(pk(0x6a1a12, 0.5, 0.4), 0, 0.5, -0.05, 0.85, 1.0, 0.65);
-    for (let i = 0; i < 3; i++) p.box(DARK, 0, 0.25 + i * 0.22, 0.28, 0.75, 0.01, 0.01);
+    // red steel chest: the top drawer is the real (animated) one, the two below are static
+    // fronts with recessed pulls and label holders
+    const L = drawerLayout('toolchest');
+    const red = pk(0x6a1a12, 0.5, 0.4);
+    const redDark = pk(0x4d120b, 0.55, 0.4);
+    p.box(redDark, 0, 0.04, -0.04, 0.85, 0.08, 0.66); // plinth
+    for (const sx of [-1, 1]) p.box(red, sx * 0.4, 0.52, -0.04, 0.05, 0.94, 0.66);
+    p.box(red, 0, 0.52, -0.35, 0.75, 0.94, 0.04); // back
+    p.box(redDark, 0, 0.985, -0.04, 0.88, 0.05, 0.7); // top
+    p.box(redDark, 0, 0.95, 0.285, 0.72, 0.06, 0.03); // rail above the drawer
+    p.box(redDark, 0, L.y - L.fh / 2 - 0.02, 0.285, 0.72, 0.05, 0.03); // rail below it
+    p.box(DARK, 0, L.y, L.frontZ - 0.27, L.dw + 0.08, L.fh + 0.05, 0.5); // dark cavity
+    for (const y of [0.28, 0.56]) {
+      p.box(redDark, 0, y, 0.285, 0.72, 0.22, 0.025);
+      p.box(red, 0, y, 0.297, 0.56, 0.13, 0.012);
+      p.box(DARK, 0, y, 0.305, 0.3, 0.035, 0.008); // recessed pull shadow
+      p.box(BRASS, 0, y + 0.065, 0.3, 0.2, 0.03, 0.006); // label holder
+    }
   },
   bathtub: (p) => {
     p.box('porcelain', 0, 0.35, 0, 1.8, 0.55, 0.8);

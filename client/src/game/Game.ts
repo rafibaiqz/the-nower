@@ -34,7 +34,7 @@ import {
 import { net } from '../net/net';
 import { store, type Hud, type Teammate } from '../state/store';
 import { audio } from './audio/AudioEngine';
-import { Cinematic } from './Cinematics';
+import { Cinematic, scareLunge } from './Cinematics';
 import { ClientWorld } from './ClientWorld';
 import { CarView } from './entities/CarView';
 import { DoorView } from './entities/DoorViews';
@@ -47,6 +47,7 @@ import { PostFX } from './fx/PostFX';
 import { computeObjectives } from './objectives';
 import { Controller, Input, type Action } from './player/Controller';
 import { buildStaticWorld, type StaticWorld } from './scene';
+import { drawerLayout } from './world/furniture';
 import { LightPool } from './world/Lights';
 import { Rain } from './world/props';
 
@@ -118,6 +119,13 @@ export class Game {
   private screenFlash = 0;
   private heardAt = 0;
   private spottedAt = 0;
+  private startleUntil = 0;
+  private lastJumpscareAt = 0;
+  private climbAnim: { from: THREE.Vector3; to: THREE.Vector3; start: number } | null = null;
+  private scareYaw = 0;
+  private wasScaring = false;
+  private scareHead = new THREE.Vector3();
+  private hasScareHead = false;
   private spectate: string | null = null;
   private orbit = 0;
   private lastCell = -1;
@@ -160,7 +168,7 @@ export class Game {
     this.moon.target.position.set(48, 0, 40);
     this.scene.add(this.ambient, this.hemi, this.moon, this.moon.target, this.flashLight);
     // flashlight
-    this.flashlight = new THREE.SpotLight(0xfff1d8, 70, 26, 0.5, 0.45, 1.6);
+    this.flashlight = new THREE.SpotLight(0xfff1d8, 38, 30, 0.52, 0.5, 1.35);
     this.flashlight.castShadow = q !== 'low';
     this.flashlight.shadow.mapSize.set(q === 'high' ? 1024 : 512, q === 'high' ? 1024 : 512);
     this.flashlight.shadow.camera.near = 0.2;
@@ -316,9 +324,12 @@ export class Game {
         [0, -1],
         [-1, 0],
       ][fu.rot];
-      v.obj.visible = c.t > 0.3;
+      // drawer items ride inside the tray, so they can appear as soon as it starts moving
+      v.obj.visible = c.kind === 'drawer' ? c.t > 0.03 : c.t > 0.3;
       const out = c.kind === 'chest' ? 0 : c.kind === 'drawer' ? 0.42 * c.t : 0.38 * c.t;
-      v.obj.position.set(it.pos[0] + front[0] * out, c.kind === 'chest' ? it.pos[1] + 0.3 * c.t : it.pos[1], it.pos[2] + front[1] * out);
+      // drawer items rest inside the tray: sit them on its bottom instead of the container anchor
+      const trayY = c.kind === 'drawer' ? L.floors[fu.f].base + drawerLayout(fu.t).y - drawerLayout(fu.t).fh / 2 + 0.08 : it.pos[1];
+      v.obj.position.set(it.pos[0] + front[0] * out, c.kind === 'chest' ? it.pos[1] + 0.3 * c.t : trayY, it.pos[2] + front[1] * out);
     }
   }
 
@@ -471,6 +482,7 @@ export class Game {
         this.spottedAt = performance.now();
         audio.enemy('scream', epos, e.target === me ? 1.2 : 0.8);
         if (e.target === me || this.camera.position.distanceTo(new THREE.Vector3(ep.x, ep.y, ep.z)) < 25) audio.music?.stinger('spotted');
+        if (e.target === me && this.camera.position.distanceTo(new THREE.Vector3(ep.x, ep.y, ep.z)) < 9) this.startleUntil = performance.now() + 420;
         break;
       case 'lost':
       case 'search':
@@ -481,6 +493,7 @@ export class Game {
         if (e.target === me) {
           audio.music?.stinger('capture');
           this.pulse = 1;
+          this.triggerJumpscare();
         }
         break;
       case 'stunned':
@@ -494,24 +507,66 @@ export class Game {
     }
   }
 
+  /** The full-volume capture jumpscare sound (guarded so cue + status can't double it). */
+  private triggerJumpscare() {
+    const now = performance.now();
+    if (now - this.lastJumpscareAt < 1600) return;
+    this.lastJumpscareAt = now;
+    audio.jumpscare();
+  }
+
   private onMyStatus() {
     const me = this.world.me;
     const st = me.status;
     if (st === this.lastStatus) return;
     const prev = this.lastStatus;
     this.lastStatus = st;
+    if (st === 'climbing') {
+      // animate the climb locally between the ladder ends instead of popping at the top
+      let best: { to: THREE.Vector3; d: number } | null = null;
+      for (const l of this.world.level.ladders) {
+        for (const [end, other] of [
+          [l.pa, l.pb],
+          [l.pb, l.pa],
+        ] as const) {
+          const d = Math.hypot(end[0] - this.ctrl.x, end[1] - this.ctrl.y, end[2] - this.ctrl.z);
+          if (!best || d < best.d) best = { to: new THREE.Vector3(other[0], other[1], other[2]), d };
+        }
+      }
+      this.climbAnim =
+        best && best.d < 2.5 ? { from: new THREE.Vector3(this.ctrl.x, this.ctrl.y, this.ctrl.z), to: best.to, start: performance.now() } : null;
+    } else this.climbAnim = null;
     if (st === 'captured') {
-      this.cinematic = new Cinematic('captured', this.camera.position.clone(), this.ctrl.yaw);
+      const e = this.world.interpEnemy();
+      this.cinematic = new Cinematic('captured', this.camera.position.clone(), this.ctrl.yaw, this.ctrl.pitch, {
+        pos: new THREE.Vector3(e.x, e.y, e.z),
+        yaw: e.yaw,
+      });
       this.holding = null;
+      store.getState().set({ modal: null });
+      this.triggerJumpscare();
     }
     if (st === 'escaped' && me.escapedVia) {
       this.cinematic = new Cinematic(me.escapedVia, this.camera.position.clone(), this.ctrl.yaw);
-      store.getState().set({ personalEnding: me.escapedVia });
+      store.getState().set({ modal: null, personalEnding: me.escapedVia });
       audio.music?.stinger('victory');
     }
     if (st === 'eliminated') {
-      this.cinematic = new Cinematic('eliminated', this.camera.position.clone(), this.ctrl.yaw);
-      store.getState().set({ personalEnding: 'captured' });
+      const prevCin = this.cinematic;
+      if (prevCin && (prevCin.kind === 'captured' || prevCin.kind === 'eliminated') && prevCin.scare) {
+        // upgrade the running struggle in place instead of restarting it from a snapped camera
+        const cin = new Cinematic('eliminated', prevCin.start, prevCin.startYaw, prevCin.startPitch, prevCin.scare);
+        cin.t = prevCin.t;
+        this.cinematic = cin;
+      } else {
+        const e = this.world.interpEnemy();
+        this.cinematic = new Cinematic('eliminated', this.camera.position.clone(), this.ctrl.yaw, this.ctrl.pitch, {
+          pos: new THREE.Vector3(e.x, e.y, e.z),
+          yaw: e.yaw,
+        });
+        this.triggerJumpscare();
+      }
+      store.getState().set({ modal: null, personalEnding: 'captured' });
       audio.music?.stinger('defeat');
     }
     if (st === 'caged' && prev === 'captured') store.getState().toast('You wake up in a cage. Work the latch (E) or wait for a teammate.', 'warn');
@@ -550,8 +605,8 @@ export class Game {
       } else this.ctrl.look(mouse.dx, mouse.dy, settings.sensitivity, settings.invertY);
     }
 
-    // local movement prediction
-    const canMove = !cin && !modal && w.phase === 'PLAYING' && (st === 'free' || st === 'caged');
+    // local movement prediction (rooted while a hold completes: the server cancels holds on movement)
+    const canMove = !cin && !modal && !this.holding && w.phase === 'PLAYING' && (st === 'free' || st === 'caged');
     const heavy = !!(me.held && itemDef(w.items.get(me.held)!.type).heavy);
     const obstacles: CircleObstacle[] = [];
     if (!w.car.escaped) {
@@ -561,6 +616,15 @@ export class Game {
       for (const o of [-1.45, 0, 1.45]) obstacles.push({ x: c.x + fx * o, z: c.z + fz * o, r: 0.95, f: 2 });
     }
     if (st === 'free' || st === 'caged') this.ctrl.update(dt, this.input, { canMove, heavy, obstacles, now: performance.now(), staminaDrain: DIFFICULTY[w.difficulty].staminaDrainMultiplier });
+    // smooth the ladder climb locally instead of popping to the top when the server teleports us
+    if (this.climbAnim) {
+      const k0 = Math.min(1, (performance.now() - this.climbAnim.start) / 1400);
+      const k = k0 * k0 * (3 - 2 * k0);
+      const { from, to } = this.climbAnim;
+      this.ctrl.x = from.x + (to.x - from.x) * k;
+      this.ctrl.y = from.y + (to.y - from.y) * k;
+      this.ctrl.z = from.z + (to.z - from.z) * k;
+    }
     this.creakCheck();
 
     // network: movement + car input at a fixed rate
@@ -588,6 +652,12 @@ export class Game {
     } else this.breath = Math.min(8, this.breath + dt * 0.6);
 
     this.updateCamera(dt, cin);
+    // spotted-from-close startle: one hard camera slam that decays in under half a second
+    if (!cin && performance.now() < this.startleUntil) {
+      const a = Math.max(0, (this.startleUntil - performance.now()) / 420);
+      this.camera.rotation.z += (Math.random() - 0.5) * 0.11 * a;
+      this.camera.position.y += (Math.random() - 0.5) * 0.045 * a;
+    }
     this.updateWorldViews(dt);
     this.updateTargeting();
     this.updateAudio(dt);
@@ -610,10 +680,12 @@ export class Game {
   }
 
   /** Short eased blend between camera poses when entering / leaving a hiding place. */
-  private camBlend: { pos: THREE.Vector3; quat: THREE.Quaternion; t: number; dur: number } | null = null;
+  private camBlend: { pos: THREE.Vector3; quat: THREE.Quaternion; start: number; dur: number } | null = null;
 
   private startCamBlend(dur: number) {
-    this.camBlend = { pos: this.camera.position.clone(), quat: this.camera.quaternion.clone(), t: 0, dur };
+    // wall-clock based: at low FPS (or in a throttled tab) a transition accumulated from
+    // clamped per-frame dt would take many times longer than intended
+    this.camBlend = { pos: this.camera.position.clone(), quat: this.camera.quaternion.clone(), start: performance.now(), dur: dur * 1000 };
   }
 
   /** Debug-only free camera (enabled through window.__nower with ?debug). Purely visual. */
@@ -637,10 +709,23 @@ export class Game {
       const shot = cin.update(dt);
       cam.position.copy(shot.pos);
       cam.lookAt(shot.look);
-      if (cin.kind === 'captured') {
-        // face the Nower as he grabs you
-        const e = w.interpEnemy();
-        cam.lookAt(e.x, e.y + 1.6, e.z);
+      // during the capture struggle, aim at the Nower's actual head (last frame's pose):
+      // his hunch and twitch carry it well off the cinematic's anchor estimate
+      if ((cin.kind === 'captured' || cin.kind === 'eliminated') && this.hasScareHead) cam.lookAt(this.scareHead);
+      // jumpscare framing: FOV offset plus smooth summed-sine shake (per-frame random
+      // jitter reads as static buzz; layered sines read as a body being wrenched around)
+      if (shot.fov) {
+        cam.fov = store.getState().settings.fov + shot.fov;
+        cam.updateProjectionMatrix();
+      }
+      if (shot.shake) {
+        const nt = performance.now() / 1000;
+        const sx = Math.sin(nt * 43.7) + Math.sin(nt * 27.3 + 1.3);
+        const sy = Math.sin(nt * 39.1 + 2.1) + Math.sin(nt * 23.7);
+        const sr = Math.sin(nt * 17.9 + 0.7) + Math.sin(nt * 29.3 + 4.0);
+        cam.position.x += sx * 0.5 * shot.shake * 0.035;
+        cam.position.y += sy * 0.5 * shot.shake * 0.035;
+        cam.rotation.z += sr * 0.5 * shot.shake * 0.11;
       }
       if (shot.cue === 'metal') audio.play('door_slam', { x: cam.position.x + 30, y: 2, z: cam.position.z - 40 }, 0.8);
       if (shot.cue === 'thunder') audio.thunder(1);
@@ -661,7 +746,7 @@ export class Game {
       cam.rotation.set(this.hideLook.pitch, hv.yaw + this.hideLook.yaw, 0);
       cam.fov = hv.fov;
       cam.updateProjectionMatrix();
-      this.applyCamBlend(dt);
+      this.applyCamBlend();
       return;
     }
     if (st === 'driving' || st === 'passenger') {
@@ -686,21 +771,21 @@ export class Game {
     if (st === 'climbing') eye = 1.4;
     cam.position.set(this.ctrl.x + sway * Math.cos(this.ctrl.yaw), this.ctrl.y + eye + bob, this.ctrl.z - sway * Math.sin(this.ctrl.yaw));
     cam.rotation.set(this.ctrl.pitch, this.ctrl.yaw, 0);
-    this.applyCamBlend(dt);
+    this.applyCamBlend();
     if (this.held) {
       this.held.position.y += ((this.heldType && itemDef(this.heldType).heavy ? -0.45 : -0.28) + bob * 0.4 - this.held.position.y) * Math.min(1, dt * 10);
     }
   }
 
-  private applyCamBlend(dt: number) {
+  private applyCamBlend() {
     const b = this.camBlend;
     if (!b) return;
-    b.t += dt / b.dur;
-    if (b.t >= 1) {
+    const t = (performance.now() - b.start) / b.dur;
+    if (t >= 1) {
       this.camBlend = null;
       return;
     }
-    const k = b.t * b.t * (3 - 2 * b.t);
+    const k = t * t * (3 - 2 * t);
     this.camera.position.lerpVectors(b.pos, this.camera.position.clone(), k);
     this.camera.quaternion.slerpQuaternions(b.quat, this.camera.quaternion.clone(), k);
   }
@@ -785,6 +870,32 @@ export class Game {
     this.enemy.root.rotation.y = e.yaw + Math.PI;
     this.enemy.update(dt, ENEMY_ANIMS[e.anim] ?? 'idle', e.speed);
     this.enemy.root.visible = ENEMY_STATES[e.state] !== undefined;
+    // jumpscare: he lunges from where he grabbed you toward you (same curve as the camera
+    // path in Cinematics), turning to face you with a physical lag — no pinning
+    const cinNow = this.cinematic;
+    const scaring = !!cinNow && (cinNow.kind === 'captured' || cinNow.kind === 'eliminated') && !!cinNow.scare;
+    this.enemy.setScare(scaring);
+    if (scaring && cinNow.scare) {
+      const sp = cinNow.scare;
+      const dx = cinNow.start.x - sp.pos.x;
+      const dz = cinNow.start.z - sp.pos.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      const lunge = scareLunge(cinNow.t);
+      this.enemy.root.position.set(sp.pos.x + (dx / dl) * lunge, sp.pos.y, sp.pos.z + (dz / dl) * lunge);
+      const wantYaw = Math.atan2(dx, dz);
+      if (!this.wasScaring) this.scareYaw = this.enemy.root.rotation.y;
+      let diff = wantYaw - this.scareYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.scareYaw += diff * Math.min(1, dt * 3.2);
+      this.enemy.root.rotation.y = this.scareYaw;
+      // remember where his head actually is (hunch/twitch move it off the anchor):
+      // the cinematic camera aims here so the face stays centred however he lunges
+      this.enemy.headWorldPos(this.scareHead);
+      this.hasScareHead = true;
+    }
+    this.wasScaring = scaring;
+    if (!scaring) this.hasScareHead = false;
     // remote players
     for (const [id, r] of this.remotes) {
       const p = w.players.get(id)!;
@@ -844,13 +955,22 @@ export class Game {
     this.ambient.intensity = (zone === 'sewer' ? 0.65 : 0.8) * bright;
     const skyMat = this.static!.sky.material as THREE.ShaderMaterial;
     skyMat.uniforms.flash.value = this.screenFlash;
-    // flashlight
+    // flashlight (the player's own torch blows out at jumpscare range, so during the scare it
+    // is replaced by a dim, flickering light at the camera that models the face instead)
     const me = w.me;
-    const on = this.flashOn && me.battery > 0 && me.status !== 'hidden' && me.status !== 'escaped' && me.status !== 'eliminated';
+    const on = this.flashOn && me.battery > 0 && me.status !== 'hidden' && me.status !== 'escaped' && me.status !== 'eliminated' && !scaring;
     this.flashlight.visible = on;
     if (on) {
       const low = me.battery < 0.15;
-      this.flashlight.intensity = (low ? 30 : 70) * (low && Math.random() < 0.08 ? 0.2 : 1);
+      this.flashlight.intensity = (low ? 18 : 38) * (low && Math.random() < 0.08 ? 0.2 : 1);
+    }
+    if (scaring) {
+      const cp = this.camera.position;
+      this.flashLight.position.set(cp.x + 0.14, cp.y - 0.05, cp.z + 0.06);
+      this.flashLight.color.set(0xdfe6f5);
+      // distance-compensated: the face gets the same modelling light at lunge range and at grab range
+      const fd = this.hasScareHead ? cp.distanceTo(this.scareHead) : 0.6;
+      this.flashLight.intensity = Math.min(2.6, (2.1 + this.screenFlash * 2.4 + (Math.random() < 0.09 ? 0.4 : 0)) * fd * fd);
     }
   }
 
@@ -1002,12 +1122,14 @@ export class Game {
     const targetMe = e.target === me.id;
     this.danger = Math.max(0, Math.min(1, 1 - d / 14)) * (state === 'DORMANT' ? 0 : 1);
     if (chase && targetMe) this.danger = Math.max(this.danger, 0.75);
-    let ms: 'calm' | 'investigate' | 'chase' | 'hiding' | 'escape' = 'calm';
+    let ms: 'calm' | 'investigate' | 'chase' | 'hiding' | 'escape' | 'silent' = 'calm';
     if (w.alert === 'ESCAPE_IN_PROGRESS') ms = 'escape';
     if ((state === 'INVESTIGATE_SOUND' || state === 'INVESTIGATE_VISUAL' || state === 'SEARCH_AREA' || state === 'SEARCH_HIDING_SPOT') && d < 26) ms = 'investigate';
     if (me.status === 'hidden' && d < 18) ms = 'hiding';
     if ((chase && (targetMe || d < 22)) || state === 'ATTACK_OR_CAPTURE') ms = 'chase';
     if (me.status === 'escaped' || me.status === 'eliminated' || w.phase === 'ENDED') ms = 'calm';
+    // during the capture struggle the score drops out entirely — just him, and you
+    if (this.cinematic && (this.cinematic.kind === 'captured' || this.cinematic.kind === 'eliminated')) ms = 'silent';
     if (!this.cinematic || this.cinematic.kind !== 'intro') audio.music?.set(ms);
     // heartbeat when close; ragged breathing after sprinting
     if (this.danger > 0.35 && t > this.heartbeatAt) {
@@ -1033,7 +1155,7 @@ export class Game {
     this.post?.set({
       time: performance.now() / 1000,
       danger: this.danger,
-      pulse: me.status === 'captured' ? Math.max(this.pulse, 0.7) : this.pulse,
+      pulse: me.status === 'captured' || (me.status === 'eliminated' && this.cinematic) ? 0.45 : this.pulse,
       flash: this.screenFlash,
       vignette: 1,
       brightness: store.getState().settings.brightness,
@@ -1149,6 +1271,7 @@ export class Game {
       return;
     }
     if (a === 'pause') {
+      if (this.cinematic) return; // never drape the pause menu over a cinematic
       if (st.modal && st.modal.kind !== 'pause') st.set({ modal: null });
       else if (!st.ending) st.set({ modal: st.modal ? null : { kind: 'pause' } });
       if (st.modal) this.input.requestLock();
@@ -1185,10 +1308,10 @@ export class Game {
         return;
       }
       case 'interactUp':
-        if (this.holding) {
-          net.socket?.emit('g:holdStop');
-          this.holding = null;
-        }
+        // always stop: releasing E can beat the server's hold-start event processing,
+        // and a hold the client never registered would otherwise run to completion
+        net.socket?.emit('g:holdStop');
+        this.holding = null;
         return;
       case 'drop':
         if (me.held && me.status === 'free') await net.emit('g:drop');

@@ -98,21 +98,64 @@ export class DoorView {
           panel: getMat(roomSide),
           bookcase: getMat('trim'),
           brickwall: getMat('brick'),
-          cage: plain(0x2a2826, 0.5, 0.8),
+          cage: plain(0x2b2926, 0.7, 0.35),
         };
-        const mat = mats[spec.kind] ?? getMat('wood_dark');
-        const nLeaves = spec.kind === 'double' || spec.kind === 'front' ? 2 : 1;
+        let mat = mats[spec.kind] ?? getMat('wood_dark');
+        const nLeaves = spec.kind === 'double' || spec.kind === 'front' || spec.kind === 'cage' ? 2 : 1;
         const leafW = width / nLeaves;
+        if (spec.kind === 'panel') {
+          // a secret panel must wear the wall's own pattern at the wall's own scale:
+          // clone the room's wall material and repeat its texture to match the leaf size
+          const pm = (mats.panel as THREE.MeshStandardMaterial).clone();
+          if (pm.map) {
+            pm.map = pm.map.clone();
+            pm.map.repeat.set(0.55, 1.15);
+            pm.map.needsUpdate = true;
+          }
+          mat = pm;
+        }
         for (let i = 0; i < nLeaves; i++) {
-          const thick = spec.kind === 'bookcase' || spec.kind === 'brickwall' || spec.kind === 'panel' ? 0.3 : spec.kind === 'front' ? 0.12 : 0.06;
+          const thick =
+            spec.kind === 'bookcase' || spec.kind === 'brickwall' ? 0.3 : spec.kind === 'panel' ? 0.22 : spec.kind === 'front' ? 0.12 : 0.06;
           const h = spec.kind === 'cage' ? 2.6 : spec.kind === 'brickwall' || spec.kind === 'panel' || spec.kind === 'bookcase' ? 2.25 : 2.2;
           const leaf = makeLeaf(leafW, mat, h, thick);
           if (spec.kind === 'cage') {
+            // a symmetric double-leaf prison gate built to match the fixed cage bars beside
+            // it: same bar pitch (0.125 m) so the rhythm continues unbroken across the door,
+            // rust bands at the same heights (0.15 / 1.3 / 2.55), slim edge stiles, hinge
+            // barrels on the outer edges and a padlocked hasp at the centre meeting stiles.
+            // The padlock group hides itself when the door is unlocked.
             leaf.panel.visible = false;
-            for (let b = 0; b < 7; b++) {
-              const bar = new THREE.Mesh(new THREE.BoxGeometry(0.04, h, 0.04), mat);
-              bar.position.set((b + 0.5) / 7, h / 2, 0);
-              leaf.g.add(bar);
+            const bar = (w: number, hh: number, d: number, x: number, y: number, z = 0, m: THREE.Material = mat) => {
+              const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), m);
+              mesh.position.set(x, y, z);
+              mesh.castShadow = true;
+              leaf.g.add(mesh);
+              return mesh;
+            };
+            const rust = getMat('rust');
+            for (const sx of [0.025, leafW - 0.025]) bar(0.05, h, 0.055, sx, h / 2);
+            for (const bx of [0.1875, 0.3125]) bar(0.04, h, 0.04, bx, h / 2);
+            for (const ry of [0.15, 1.3, 2.55]) bar(leafW, 0.06, 0.08, leafW / 2, ry, 0, rust);
+            const hingeX = i === 0 ? 0.02 : leafW - 0.02;
+            for (const hy of [0.45, 1.3, 2.15]) {
+              const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.16, 8), mat);
+              hinge.position.set(hingeX, hy, 0);
+              leaf.g.add(hinge);
+            }
+            if (i === 0) {
+              const lockG = new THREE.Group();
+              const hasp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.07, 0.03), plain(0x2e2c2a, 0.6, 0.5));
+              hasp.position.set(leafW + 0.04, 1.32, 0.05);
+              lockG.add(hasp);
+              const padBody = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.18, 0.05), plain(0x6b5a2e, 0.5, 0.6));
+              padBody.position.set(leafW + 0.05, 1.13, 0.06);
+              lockG.add(padBody);
+              const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.012, 6, 12, Math.PI), plain(0x4a4a48, 0.5, 0.6));
+              shackle.position.set(leafW + 0.05, 1.22, 0.06);
+              lockG.add(shackle);
+              leaf.g.add(lockG);
+              this.lock = lockG;
             }
           } else if (spec.kind === 'bookcase') {
             for (let s = 0; s < 4; s++)

@@ -177,8 +177,27 @@ export function buildLevel(): Level {
       g.room[k] = -1;
     }
     const [x0, z0] = spec.cells[0];
-    const walk = (x: number, z: number) => inBounds(x, z) && g.type[idx(x, z)] !== CT.SOLID && g.type[idx(x, z)] !== CT.VOID;
-    const pass: 'x' | 'z' = walk(x0, z0 - 1) && walk(x0, z0 + 1) ? 'z' : 'x';
+    // Passage direction through the door. Multi-cell doors run along their wall, so the
+    // passage is perpendicular to the cell span. Single-cell doors infer from which pair
+    // of neighbours are real standing cells (RAIL/STAIR cells beside a door — e.g. the
+    // cage bars flanking the cage door — must not count, or the leaf ends up mounted
+    // perpendicular to its opening).
+    const walk = (x: number, z: number) => {
+      if (!inBounds(x, z)) return false;
+      const t = g.type[idx(x, z)];
+      return t === CT.FLOOR || t === CT.DOOR || t === CT.OUTDOOR || t === CT.WATER;
+    };
+    const walkAny = (x: number, z: number) => inBounds(x, z) && g.type[idx(x, z)] !== CT.SOLID && g.type[idx(x, z)] !== CT.VOID;
+    let pass: 'x' | 'z';
+    if (spec.cells.length > 1) {
+      const spanX = Math.max(...spec.cells.map((c) => c[0])) - Math.min(...spec.cells.map((c) => c[0]));
+      const spanZ = Math.max(...spec.cells.map((c) => c[1])) - Math.min(...spec.cells.map((c) => c[1]));
+      pass = spanX >= spanZ ? 'z' : 'x';
+    } else {
+      const ns = walk(x0, z0 - 1) && walk(x0, z0 + 1);
+      const ew = walk(x0 - 1, z0) && walk(x0 + 1, z0);
+      pass = ns && !ew ? 'z' : ew ? 'x' : walkAny(x0, z0 - 1) && walkAny(x0, z0 + 1) ? 'z' : 'x';
+    }
     const ra = pass === 'z' ? g.room[idx(x0, z0 - 1)] : g.room[idx(x0 - 1, z0)];
     const rb = pass === 'z' ? g.room[idx(x0, z0 + 1)] : g.room[idx(x0 + 1, z0)];
     let cx = 0;
@@ -622,9 +641,19 @@ export function buildLevel(): Level {
     const cz = (r[1] + r[3] + 1) / 2;
     const area = (r[2] - r[0] + 1) * (r[3] - r[1] + 1);
     const ceilY = (x: number, z: number) => {
-      const up = floors[spec.f + 1];
-      if (up && up.type[idx(Math.floor(x), Math.floor(z))] === CT.VOID && up.room[idx(Math.floor(x), Math.floor(z))] === ri) return up.base + up.ceilH;
-      return g.base + g.ceilH;
+      // the ceiling of the tallest contiguous open space above this cell: in a double-height
+      // room (the hall over its grand stair) the void/stair cells above belong to the same
+      // room, so the ceiling is the upper floor's — otherwise a chandelier over the stairwell
+      // would hang at the lower floor's ceiling, right on top of the steps
+      let top = spec.f;
+      for (let f = spec.f + 1; f < floors.length; f++) {
+        const up = floors[f];
+        const k = idx(Math.floor(x), Math.floor(z));
+        const t = up.type[k];
+        if ((t === CT.VOID || t === CT.STAIR || t === CT.RAIL) && up.room[k] === ri) top = f;
+        else break;
+      }
+      return floors[top].base + floors[top].ceilH;
     };
     const push = (x: number, y: number, z: number, color: number, intensity: number, range: number) => {
       const isOn = on();

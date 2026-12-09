@@ -228,12 +228,18 @@ async function main() {
     const prompt = await a.evaluate(() => window.__nower.store.getState().hud.prompt);
     check(!!prompt && prompt.includes('HIDE'), `${kind}: prompt "${prompt}"`);
     await a.keyboard.press('KeyE');
-    await sleep(2800);
-    const inside = await a.evaluate((i) => {
-      const g = window.__nower.gameRef.current;
-      const hv = g.static.hides[i];
-      return { status: g.world.me.status, hide: g.world.me.hide, camErr: g.camera.position.distanceTo(hv.cam), fov: g.camera.fov };
-    }, info.i);
+    // poll instead of sleeping: the offscreen headed window's rAF can stall while the
+    // driver sleeps idle, which would freeze the camera blend mid-transition
+    let inside = null;
+    for (let i = 0; i < 40; i++) {
+      inside = await a.evaluate((idx) => {
+        const g = window.__nower.gameRef.current;
+        const hv = g.static.hides[idx];
+        return { status: g.world.me.status, hide: g.world.me.hide, camErr: g.camera.position.distanceTo(hv.cam), fov: g.camera.fov };
+      }, info.i);
+      if (inside.status === 'hidden' && inside.camErr < 0.02) break;
+      await sleep(200);
+    }
     check(inside.status === 'hidden' && inside.hide === info.i, `${kind}: player A is hidden in spot ${info.i}`);
     check(inside.camErr < 0.02, `${kind}: camera sits at the in-furniture viewpoint (error ${inside.camErr.toFixed(3)}m, fov ${inside.fov})`);
     const view = await viewStats(a);

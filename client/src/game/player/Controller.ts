@@ -124,7 +124,12 @@ export class Input {
     if (was && !this.locked) this.emit('unlocked');
   };
 
-  private blur = () => this.keys.clear();
+  private blur = () => {
+    // keyup may never arrive after focus loss: release holds/breath explicitly
+    this.emit('interactUp');
+    this.emit('breathOff');
+    this.keys.clear();
+  };
 
   has(...codes: string[]) {
     return codes.some((c) => this.keys.has(c));

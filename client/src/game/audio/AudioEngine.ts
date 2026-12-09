@@ -6,7 +6,7 @@
 import type { SoundName, Surface, Zone } from '@nower/shared';
 import type { Settings } from '../../state/store';
 import { Music } from './music';
-import { enemyBreath, enemyFootstep, enemyGroan, enemyGrowl, enemyHmm, enemyScream, footstep, play, rustle } from './sounds';
+import { enemyBreath, enemyFootstep, enemyGroan, enemyGrowl, enemyHmm, enemyScream, footstep, play, rustle, vocalScream } from './sounds';
 import { creak, modal, mutter, noise, noiseBuffers, thump, tone, type Out } from './synth';
 
 type Bus = 'music' | 'sfx' | 'ambient' | 'enemy';
@@ -191,6 +191,29 @@ export class AudioEngine {
     if (!o) return;
     thump(o, 52, 0.12, 0.8);
     thump(o, 48, 0.14, 0.6, 0.22);
+  }
+
+  /**
+   * Capture jumpscare: non-positional and pushed hard into the master compressor, so it hits
+   * at full volume wherever he grabbed you — distorted scream, sub impact, a metal shriek,
+   * a breath-tearing noise crash, then a second lower scream wave as he closes in.
+   */
+  jumpscare() {
+    const o = this.voice(null, 'enemy', 1.9);
+    if (!o) return;
+    // wave 1: the lunge lands — a tearing formant scream (see vocalScream in sounds.ts)
+    vocalScream(o, { f0: 980, f1: 350, dur: 1.5, gain: 0.8, dist: 30 });
+    thump(o, 38, 0.7, 1.3);
+    thump(o, 56, 0.4, 0.9, 0.02);
+    noise(o, { dur: 0.5, type: 'highpass', freq: 2600, gain: 0.5, attack: 0.004 });
+    noise(o, { dur: 1.7, type: 'lowpass', freq: 2400, freqEnd: 140, gain: 0.7, brown: true, attack: 0.01 });
+    modal(o, [220, 1180, 2630, 4190], 1.1, 0.4);
+    // wave 2: lower and more guttural as he drags you in — the voice breaking apart
+    vocalScream({ ...o, t: o.t + 0.38 }, { f0: 520, f1: 165, dur: 1.35, gain: 0.62, dist: 44 });
+    thump(o, 44, 0.5, 1.0, 0.38);
+    noise(o, { dur: 0.4, type: 'bandpass', freq: 3000, q: 1.2, gain: 0.4, delay: 0.42, attack: 0.004 });
+    // cloth and body being wrenched: low rustle under the second wave
+    noise(o, { dur: 0.9, type: 'bandpass', freq: 420, freqEnd: 180, q: 0.8, gain: 0.5, delay: 0.45, attack: 0.08, brown: true });
   }
 
   /** A sound with no gameplay meaning, for uncertainty. */

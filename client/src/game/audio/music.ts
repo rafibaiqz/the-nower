@@ -164,8 +164,12 @@ export class Music {
         thump(o, 40, 0.5, 1);
         break;
       case 'capture':
-        noise(o, { dur: 1.5, type: 'lowpass', freq: 3000, freqEnd: 100, gain: 0.8 });
-        for (const f of [98, 104, 147]) tone(o, { freq: f, freqEnd: f / 2, dur: 3, type: 'sawtooth', gain: 0.2, filter: 1200 });
+        noise(o, { dur: 1.5, type: 'lowpass', freq: 3000, freqEnd: 100, gain: 0.95 });
+        noise(o, { dur: 0.5, type: 'highpass', freq: 2600, gain: 0.6, attack: 0.004 });
+        for (const f of [98, 104, 147]) tone(o, { freq: f, freqEnd: f / 2, dur: 3, type: 'sawtooth', gain: 0.26, filter: 1200 });
+        // dissonant brass cluster tearing upward over the roar
+        for (const f of [220, 233, 311, 466]) tone(o, { freq: f, freqEnd: f * 1.9, dur: 1.6, type: 'sawtooth', gain: 0.13, filter: 3000, vibrato: 9, attack: 0.01 });
+        thump(o, 36, 1.2, 1.1);
         break;
       case 'escape':
         for (const f of [293.7, 349.2, 440]) tone(o, { freq: f, dur: 2.5, type: 'triangle', gain: 0.12, attack: 0.4 });

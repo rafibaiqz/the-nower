@@ -62,13 +62,23 @@ export class MechViews {
     this.obj.add(fd);
     this.front.keyLock = box(fd, 0.18, 0.26, 0.06, brass, 0.35, 1.05, 0);
     const chain = new THREE.Group();
-    for (let i = 0; i < 7; i++) {
-      const link = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 5, 10), plain(0x5a5a58, 0.4, 0.9));
-      link.position.set(-0.45 + i * 0.13, 1.35, 0);
-      link.rotation.y = i % 2 ? Math.PI / 2 : 0;
+    const linkMat = plain(0x4a4a48, 0.45, 0.85);
+    for (let i = 0; i < 9; i++) {
+      const k = i / 8;
+      const link = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.016, 6, 12), linkMat);
+      // a sagging catenary across the door, links alternating plane along the curve
+      link.position.set(-0.78 + k * 1.56, 1.52 - 0.17 * (1 - Math.pow(2 * k - 1, 2)), 0.01);
+      link.rotation.set(0, i % 2 ? Math.PI / 2 : 0, (k - 0.5) * 0.85);
       chain.add(link);
     }
-    box(chain, 0.1, 0.13, 0.05, brass, 0, 1.25, 0.02);
+    // the padlock itself, hanging heavy at the sag's lowest point
+    const pad = new THREE.Group();
+    pad.position.set(0, 1.3, 0.03);
+    box(pad, 0.17, 0.2, 0.05, plain(0x6b5a2e, 0.45, 0.8), 0, -0.08, 0);
+    const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.014, 6, 12, Math.PI), linkMat);
+    shackle.position.set(0, 0.02, 0);
+    pad.add(shackle);
+    chain.add(pad);
     fd.add(chain);
     this.front.padlock = chain;
     const mag = new THREE.Group();
@@ -76,8 +86,8 @@ export class MechViews {
     this.front.magLed = box(mag, 0.03, 0.03, 0.02, led(true, 0xff2010), 0.15, 1.8, 0.06);
     fd.add(mag);
     this.front.mag = mag;
-    this.front.bar = box(fd, 2.3, 0.14, 0.1, rust, 0, 1.15, -0.04);
-    for (const x of [-1.15, 1.15]) box(fd, 0.12, 0.25, 0.14, iron, x, 1.15, -0.02);
+    this.front.bar = box(fd, 2.06, 0.14, 0.1, rust, 0, 1.12, -0.05);
+    for (const x of [-0.95, 0.95]) box(fd, 0.12, 0.28, 0.16, iron, x, 1.12, -0.03);
 
     // --- security panel with symbol screen
     const sp = at('security_panel');

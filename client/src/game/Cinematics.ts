@@ -7,9 +7,29 @@ export interface Shot {
   look: THREE.Vector3;
   fade: number; // 0 clear .. 1 black
   flash: number;
+  shake: number; // 0..1 violent camera shake (jumpscare)
+  fov: number; // offset added to the player's FOV (0 = unchanged)
   title: string | null;
   subtitle: string | null;
   cue?: 'metal' | 'thunder' | 'distant' | 'wake';
+}
+
+/** Where the Nower stood (and which way he faced) at the moment of the capture. */
+export interface ScareData {
+  pos: THREE.Vector3;
+  yaw: number;
+}
+
+/**
+ * How far the Nower lunges toward the player during the jumpscare, in metres: a fast
+ * attack lunge in the first half-second, then a slow advancing creep while he holds you.
+ * Shared by the camera path here and the enemy placement in Game so they stay in sync.
+ */
+export function scareLunge(t: number): number {
+  const k = Math.max(0, Math.min(1, (t - 0.05) / 0.38));
+  const easeOut = 1 - Math.pow(1 - k, 3);
+  const creep = Math.max(0, Math.min(1, (t - 0.9) / 1.2)) * 0.08;
+  return 0.55 * easeOut + creep;
 }
 
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -20,12 +40,16 @@ export class Cinematic {
   private fired = new Set<string>();
   constructor(
     readonly kind: 'intro' | EscapeRoute | 'captured' | 'eliminated',
-    private start: THREE.Vector3,
-    private startYaw: number,
+    readonly start: THREE.Vector3,
+    readonly startYaw: number,
+    readonly startPitch = 0,
+    readonly scare?: ScareData,
   ) {}
 
   get duration() {
-    return this.kind === 'intro' ? 13 : this.kind === 'captured' ? 3.2 : 9;
+    // the capture cinematic is timed to the server's captured->caged transition (2.3 s):
+    // it fades fully to black just as you wake in the cage
+    return this.kind === 'intro' ? 13 : this.kind === 'captured' || this.kind === 'eliminated' ? 2.5 : 9;
   }
 
   get done() {
@@ -43,7 +67,7 @@ export class Cinematic {
   update(dt: number): Shot {
     this.t += dt;
     const t = this.t;
-    const s: Shot = { pos: v(0, 0, 0), look: v(0, 0, 0), fade: 0, flash: 0, title: null, subtitle: null };
+    const s: Shot = { pos: v(0, 0, 0), look: v(0, 0, 0), fade: 0, flash: 0, shake: 0, fov: 0, title: null, subtitle: null };
     switch (this.kind) {
       case 'intro': {
         if (this.once('metal', t > 0.4)) s.cue = 'metal';
@@ -106,10 +130,42 @@ export class Cinematic {
       }
       case 'captured':
       case 'eliminated': {
-        s.pos = this.start.clone();
-        s.look = this.start.clone().add(v(-Math.sin(this.startYaw), 0, -Math.cos(this.startYaw)));
-        s.fade = t > 2.4 ? (t - 2.4) / 0.8 : 0;
-        s.title = this.kind === 'eliminated' && t > 1.2 ? 'THE HOUSE KEEPS YOU' : null;
+        // Jumpscare as a physical struggle, not a rail dolly: the grab recoils the camera,
+        // he lunges in (scareLunge, mirrored by the enemy placement in Game) and drags you
+        // toward his face, you thrash against his grip with decaying force, then collapse
+        // into black as he hauls you away. Shake/FOV are envelopes over smooth noise.
+        const cp = Math.cos(this.startPitch);
+        const fwd = v(-Math.sin(this.startYaw) * cp, Math.sin(this.startPitch), -Math.cos(this.startYaw) * cp);
+        const toPlayer = this.scare ? this.start.clone().sub(this.scare.pos).setY(0) : fwd.clone().setY(0);
+        if (toPlayer.lengthSq() < 1e-6) toPlayer.set(-Math.sin(this.startYaw), 0, -Math.cos(this.startYaw));
+        toPlayer.normalize();
+        const head0 = this.scare
+          ? this.scare.pos.clone().add(toPlayer.clone().multiplyScalar(0.28)).add(v(0, 1.58, 0))
+          : this.start.clone().add(fwd.clone().multiplyScalar(1.6));
+        const headNow = head0.clone().add(toPlayer.clone().multiplyScalar(scareLunge(t)));
+        // recoil from the grab, then pulled in close as he hauls you toward him
+        const recoil = 0.14 * Math.exp(-4.5 * t);
+        const base = this.start.clone().add(fwd.clone().multiplyScalar(-recoil));
+        base.y -= 0.05 * Math.exp(-4.5 * t);
+        const grabK = ease(Math.min(1, Math.max(0, (t - 0.18) / 0.65)));
+        const grabPoint = headNow.clone().add(toPlayer.clone().multiplyScalar(0.52)).add(v(0, -0.1, 0));
+        s.pos.lerpVectors(base, grabPoint, grabK);
+        if (grabK > 0.99) {
+          // slow thrash drift against his grip (fast shake is layered on top in Game)
+          const right = v(-toPlayer.z, 0, toPlayer.x);
+          s.pos.add(right.multiplyScalar(Math.sin(t * 1.9) * 0.03));
+          s.pos.y += Math.sin(t * 2.6 + 1.2) * 0.018;
+        }
+        // consciousness going: sink while fading out
+        const collapse = ease(Math.min(1, Math.max(0, (t - 1.55) / 0.8)));
+        s.pos.y -= collapse * 0.28;
+        s.look.copy(headNow).add(v(0, -0.02, 0));
+        s.shake = t < 1.9 ? 0.35 + 0.65 * Math.exp(-1.6 * t) : 0.35 * Math.max(0, 1 - (t - 1.9) / 0.5);
+        s.fov = 13 * Math.exp(-2.4 * t) + 8 * grabK * (1 - collapse * 0.6);
+        if (t < 0.06) s.flash = 0.4;
+        if (Math.abs(t - 0.92) < 0.05) s.flash = Math.max(s.flash, 0.18);
+        s.fade = ease(Math.min(1, Math.max(0, (t - 1.85) / 0.6)));
+        s.title = this.kind === 'eliminated' && t > 1.5 ? 'THE HOUSE KEEPS YOU' : null;
         break;
       }
     }

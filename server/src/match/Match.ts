@@ -18,7 +18,6 @@ import {
   PLAYER_EYE,
   PLAYER_EYE_CROUCH,
   RECONNECT_GRACE_MS,
-  RESCUE_HOLD,
   Rng,
   SERVER_INTERACT_SLACK,
   SPRINT_SPEED,
@@ -93,6 +92,8 @@ interface Hold {
   start: number;
   dur: number;
   nextNoise: number;
+  x: number;
+  z: number;
 }
 
 interface MPlayer {
@@ -762,8 +763,8 @@ export class Match implements WorldView, EnemyHost {
     const noRange = inter.action === 'unhide' || inter.action === 'car_exit';
     if (!noRange && !this.inReach(m, ref)) return { ok: false, error: 'Too far away.' };
     if (inter.hold > 0) {
-      const dur = inter.hold * 1000 * this.tuning.holdMultiplier * (inter.action === 'cage_rescue' ? RESCUE_HOLD / 3 : 1);
-      m.hold = { ref, action: inter.action, start: this.now, dur, nextNoise: this.now + 300 };
+      const dur = inter.hold * 1000 * this.tuning.holdMultiplier;
+      m.hold = { ref, action: inter.action, start: this.now, dur, nextNoise: this.now + 300, x: m.x, z: m.z };
       m.flags |= PF.INTERACTING;
       this.ev({ k: 'hold', player: playerId, target: ref, label: inter.label, dur });
       return { ok: true, data: { hold: dur } };
@@ -884,6 +885,8 @@ export class Match implements WorldView, EnemyHost {
           this.notify('FLASHLIGHT RECHARGED', 'good', id);
           return { ok: true };
         }
+        // picking a decoy back up stops its rattling
+        if (it.type === 'decoy') this.decoys = this.decoys.filter((d) => d.id !== it.id);
         if (m.pub.held) {
           // swap: put the carried item where the new one was
           const old = this.items.get(m.pub.held)!;
@@ -1477,7 +1480,8 @@ export class Match implements WorldView, EnemyHost {
       if (m.hold) {
         const h = m.hold;
         const inter = resolveInteraction(this, m.pub.id, h.ref, this.roomOf(m));
-        if (!inter || inter.action !== h.action || !inter.enabled || !this.inReach(m, h.ref) || (m.pub.status !== 'free' && m.pub.status !== 'caged')) {
+        const wandered = Math.hypot(m.x - h.x, m.z - h.z) > 0.6;
+        if (!inter || inter.action !== h.action || !inter.enabled || !this.inReach(m, h.ref) || wandered || (m.pub.status !== 'free' && m.pub.status !== 'caged')) {
           this.cancelHold(m);
         } else if (now - h.start >= h.dur) {
           m.hold = null;
@@ -1602,14 +1606,9 @@ export class Match implements WorldView, EnemyHost {
         this.sound('decoy', [d.x, d.y + 0.2, d.z], 1);
       }
     }
+    // a decoy stays in the world after it stops rattling: pick it back up and wind it again
     const done = this.decoys.filter((d) => now >= d.end);
-    for (const d of done) {
-      const it = this.items.get(d.id);
-      if (it && it.place === 'world') {
-        it.place = 'used';
-        this.ev({ k: 'item', s: { ...it } });
-      }
-    }
+    for (const d of done) this.sound('decoy', [d.x, d.y + 0.2, d.z], 0.5);
     this.decoys = this.decoys.filter((d) => now < d.end);
   }
 
